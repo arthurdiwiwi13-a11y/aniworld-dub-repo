@@ -71,7 +71,3 @@ subprojects {
         implementation("org.jsoup:jsoup:1.16.2")
     }
 }
-
-tasks.register("clean", Delete::class) {
-    delete(rootProject.layout.buildDirectory)
-}
