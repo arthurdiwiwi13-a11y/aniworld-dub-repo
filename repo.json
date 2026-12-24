@@ -1,0 +1,8 @@
+{
+  "name": "AniWorld Dub Filter",
+  "description": "AniWorld nur deutsche Synchronisation (Dub) mit Genre-Kategorien",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/arthurdiwiwi13-a11y/aniworld-dub-repo/builds/plugins.json"
+  ]
+}
