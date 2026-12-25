@@ -1,6 +1,8 @@
 package com.bnyro
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.plugins.BasePlugin
+import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -22,7 +24,6 @@ class AniworldDub : MainAPI() {
         TvType.OVA
     )
 
-    // Basis-URL für deutsche Synchronisation (Dub)
     private val dubBaseUrl = "$mainUrl/genre/ger"
 
     override val mainPage = mainPageOf(
@@ -231,7 +232,6 @@ class AniworldDub : MainAPI() {
             this.year = year
             this.plot = description
             this.tags = genres
-            // KORREKTUR: DubStatus und Episodenliste übergeben
             addEpisodes(DubStatus.Dubbed, episodes)
         }
     }
@@ -244,7 +244,6 @@ class AniworldDub : MainAPI() {
     ): Boolean {
         val doc = runCatching { app.get(data).document }.getOrNull() ?: return false
 
-        val dubElements = doc.select("li[data-lang-key='1'] a[href], li[data-lang-key='2'] a[href]")
         val preferred = doc.select("li[data-lang-key='1'] a[href]")
             .ifEmpty { doc.select("li[data-lang-key='2'] a[href]") }
 
@@ -271,5 +270,12 @@ class AniworldDub : MainAPI() {
         }
 
         return found
+    }
+}
+
+@CloudstreamPlugin
+class AniworldDubPlugin : BasePlugin() {
+    override fun load() {
+        registerMainAPI(AniworldDub())
     }
 }
