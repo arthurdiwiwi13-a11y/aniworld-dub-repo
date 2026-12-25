@@ -50,14 +50,10 @@ class AniworldDub : MainAPI() {
     }
 
     private fun cleanUrl(raw: String): String? {
-        // Entfernt Backslashes (\ und \/) wie im Browser-Test
         val cleaned = raw.replace("\\/", "/").replace("\\", "").trim()
         if (cleaned.isBlank()) return null
-        return if (cleaned.startsWith("http")) {
-            cleaned
-        } else {
-            "$mainUrl/${cleaned.trimStart('/')}"
-        }
+        return if (cleaned.startsWith("http")) cleaned
+        else "$mainUrl/${cleaned.trimStart('/')}"
     }
 
     private fun parseSuggestApi(json: String): List<SearchResponse> {
@@ -70,7 +66,7 @@ class AniworldDub : MainAPI() {
 
             val type = if (url.contains("/filme/")) TvType.AnimeMovie else TvType.Anime
             results.add(newAnimeSearchResponse(title, url, type) {
-                this.posterUrl = null
+                // Poster wird in load() nachgeladen
             })
         }
         return results
@@ -91,30 +87,78 @@ class AniworldDub : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         val fixedUrl = cleanUrl(url) ?: return null
         val doc = runCatching { app.get(fixedUrl).document }.getOrNull() ?: return null
-        val title = doc.selectFirst("h1")?.text()?.trim() ?: return null
-        val poster = fixUrlNull(doc.selectFirst("img[data-src]")?.attr("data-src") ?: doc.selectFirst("img")?.attr("src"))
+
+        // Neue Detailseiten-Selektoren (2026)
+        val title = doc.selectFirst("h1")?.text()?.trim()
+            ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+            ?: return null
+
+        val poster = fixUrlNull(
+            doc.selectFirst("img[data-src]")?.attr("data-src")
+                ?: doc.selectFirst("img[src*=/media/images/]")?.attr("src")
+        )
+
         val description = doc.selectFirst("[data-desc-body]")?.text()?.trim()
+            ?: doc.selectFirst("p.series-desc")?.text()?.trim()
+
         val genres = doc.select("a.series-genre-tag").map { it.text().trim() }.filter { it.isNotBlank() }
-        val isMovie = fixedUrl.contains("/filme/")
+
+        val isMovie = fixedUrl.contains("/filme/") || fixedUrl.contains("staffel-0")
         val type = if (isMovie) TvType.AnimeMovie else TvType.Anime
 
         val episodes = mutableListOf<Episode>()
+
         if (isMovie) {
-            episodes.add(newEpisode(fixedUrl) { this.name = title; this.season = 1; this.episode = 1; this.posterUrl = poster })
+            episodes.add(newEpisode(fixedUrl) {
+                this.name = title
+                this.season = 0
+                this.episode = 1
+                this.posterUrl = poster
+            })
         } else {
-            val seasonLinks = doc.select("ul#stream > li > a, a[href*=/staffel-]")
-                .mapNotNull { cleanUrl(it.attr("href")) }.distinct()
+            // Neue Staffel-Navigation (2026)
+            val seasonLinks = doc.select("nav#season-nav a[href*=/staffel-], a[href*=/staffel-]")
+                .mapNotNull { cleanUrl(it.attr("href")) }
+                .distinct()
+
             for (seasonUrl in seasonLinks) {
                 val seasonDoc = runCatching { app.get(seasonUrl).document }.getOrNull() ?: continue
                 val seasonNumber = Regex("staffel-(\\d+)").find(seasonUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+
+                // Neue Episoden-Selektoren (2026)
                 val rows = seasonDoc.select("tr.episode-row")
-                for (row in rows) {
-                    val epNum = row.selectFirst(".episode-number-cell")?.text()?.filter { it.isDigit() }?.toIntOrNull() ?: continue
-                    val epHref = cleanUrl(row.selectFirst("a[href*=/episode-]")?.attr("href") ?: "") ?: continue
-                    val epTitle = row.selectFirst(".episode-title-ger, .episode-title-eng")?.text()?.trim() ?: "Episode $epNum"
-                    episodes.add(newEpisode(epHref) {
-                        this.name = epTitle; this.season = seasonNumber; this.episode = epNum; this.posterUrl = poster
-                    })
+                if (rows.isNotEmpty()) {
+                    for (row in rows) {
+                        val epNum = row.selectFirst(".episode-number-cell")?.text()
+                            ?.filter { it.isDigit() }?.toIntOrNull() ?: continue
+                        val epHref = cleanUrl(
+                            row.selectFirst("a[href*=/episode-]")?.attr("href") ?: ""
+                        ) ?: continue
+                        val epTitle = row.selectFirst(".episode-title-ger, .episode-title-eng")
+                            ?.text()?.trim() ?: "Episode $epNum"
+
+                        episodes.add(newEpisode(epHref) {
+                            this.name = epTitle
+                            this.season = seasonNumber
+                            this.episode = epNum
+                            this.posterUrl = poster
+                        })
+                    }
+                } else {
+                    // Fallback für ältere Seitenstruktur
+                    val fallbackAnchors = seasonDoc.select("table.seasonEpisodesList a[href*=/episode-], div.episodeList a[href*=/episode-]")
+                    for (a in fallbackAnchors) {
+                        val epHref = cleanUrl(a.attr("href")) ?: continue
+                        val epNum = Regex("episode-(\\d+)").find(epHref)?.groupValues?.get(1)?.toIntOrNull()
+                            ?: a.text().filter { it.isDigit() }.toIntOrNull() ?: (episodes.size + 1)
+                        val epTitle = a.selectFirst("h3, strong")?.text()?.trim() ?: "Episode $epNum"
+                        episodes.add(newEpisode(epHref) {
+                            this.name = epTitle
+                            this.season = seasonNumber
+                            this.episode = epNum
+                            this.posterUrl = poster
+                        })
+                    }
                 }
             }
         }
@@ -135,14 +179,20 @@ class AniworldDub : MainAPI() {
     ): Boolean {
         val fixedData = cleanUrl(data) ?: return false
         val doc = runCatching { app.get(fixedData).document }.getOrNull() ?: return false
-        val preferred = doc.select("button[data-play-url]")
-            .filter { it.attr("data-provider-name").contains("Ger", ignoreCase = true) }
-            .ifEmpty { doc.select("button[data-play-url]") }
-        val linksToUse = if (preferred.isNotEmpty()) preferred else doc.select("a[href*=/redirect/], a[href*=/stream/]")
-        var found = false
 
+        // Neue Hoster-Buttons (2026)
+        val playButtons = doc.select("button[data-play-url]")
+        val preferred = playButtons
+            .filter { it.attr("data-provider-name").contains("Ger", ignoreCase = true) }
+            .ifEmpty { playButtons }
+
+        val linksToUse = if (preferred.isNotEmpty()) preferred
+        else doc.select("a[href*=/redirect/], a[href*=/stream/]")
+
+        var found = false
         for (el in linksToUse) {
-            val href = cleanUrl(el.attr("data-play-url").ifBlank { el.attr("href") }) ?: continue
+            val rawUrl = el.attr("data-play-url").ifBlank { el.attr("href") }
+            val href = cleanUrl(rawUrl) ?: continue
             if (href.contains("aniworld.to") && !href.contains("/redirect/") && !href.contains("/stream/")) continue
 
             runCatching {
