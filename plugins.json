@@ -1,0 +1,23 @@
+[
+    {
+        "iconUrl": "https://www.google.com/s2/favicons?domain=aniworld.to&sz=%size%",
+        "fileHash": "sha256-9d4b451830b7a6d790f1f9a32d8de4acd57a38586c59e8d374fc66fb8a0ec7a6",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/arthurdiwiwi13-a11y/aniworld-dub-repo",
+        "fileSize": 22851,
+        "status": 1,
+        "language": "de",
+        "authors": [
+            "arthurdiwiwi13-a11y"
+        ],
+        "tvTypes": [
+            "Anime",
+            "TvSeries"
+        ],
+        "version": 37,
+        "internalName": "AniworldDub",
+        "description": "AniWorld nur deutsche Synchronisation (Dub) mit Genre-Kategorien",
+        "url": "https://raw.githubusercontent.com/arthurdiwiwi13-a11y/aniworld-dub-repo/builds/AniworldDub.cs3",
+        "name": "AniworldDub"
+    }
+]
