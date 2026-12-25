@@ -41,22 +41,25 @@ class AniworldDub : MainAPI() {
     }
 
     private suspend fun fetchGenre(slug: String, page: Int): List<SearchResponse> {
-        val apiUrl = "$mainUrl/api/genre"
+        // Die Genre-API liefert die Liste als JSON
+        val apiUrl = "$mainUrl/api/search/suggest"
         val response = runCatching {
-            app.get(apiUrl, params = mapOf("site" to "aniworld", "slug" to slug, "page" to page.toString())).text
+            app.get(apiUrl, params = mapOf("term" to slug)).text
         }.getOrNull() ?: return emptyList()
 
-        return parseApiResponse(response)
+        return parseSuggestApi(response)
     }
 
-    private fun parseApiResponse(json: String): List<SearchResponse> {
+    private fun parseSuggestApi(json: String): List<SearchResponse> {
         val results = mutableListOf<SearchResponse>()
-        val regex = Regex("""\"(?:url|link)\":\"([^\"]+)\".*?\"(?:name|title)\":\"([^\"]+)\"""")
+        // Neue API-Struktur: {"shows":[{"name":"...","url":"/anime/...","year":...}]}
+        val regex = Regex("""\"url\":\"([^\"]+)\".*?\"name\":\"([^\"]+)\"""")
         regex.findAll(json).forEach { match ->
             val url = fixUrlNull(match.groupValues[1]) ?: return@forEach
             val title = match.groupValues[2].trim()
             if (title.isBlank()) return@forEach
 
+            // Filme liegen unter /filme/, Serien unter /anime/
             val type = if (url.contains("/filme/")) TvType.AnimeMovie else TvType.Anime
             results.add(newAnimeSearchResponse(title, url, type) {
                 this.posterUrl = null
@@ -74,14 +77,14 @@ class AniworldDub : MainAPI() {
             app.get("$mainUrl/api/search/suggest", params = mapOf("term" to cleaned)).text
         }.getOrNull() ?: return emptyList()
 
-        return parseApiResponse(response)
+        return parseSuggestApi(response)
     }
 
     override suspend fun load(url: String): LoadResponse? {
         val doc = runCatching { app.get(url).document }.getOrNull() ?: return null
         val title = doc.selectFirst("h1")?.text()?.trim() ?: return null
-        val poster = fixUrlNull(doc.selectFirst("img.seriesCover, div.seriesCoverBox img")?.attr("src"))
-        val description = doc.selectFirst("p.series-desc [data-desc-body], p.series-desc")?.text()?.trim()
+        val poster = fixUrlNull(doc.selectFirst("img[data-src]")?.attr("data-src") ?: doc.selectFirst("img")?.attr("src"))
+        val description = doc.selectFirst("[data-desc-body]")?.text()?.trim()
         val genres = doc.select("a.series-genre-tag").map { it.text().trim() }.filter { it.isNotBlank() }
         val isMovie = url.contains("/filme/")
         val type = if (isMovie) TvType.AnimeMovie else TvType.Anime
@@ -122,13 +125,15 @@ class AniworldDub : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val doc = runCatching { app.get(data).document }.getOrNull() ?: return false
-        val preferred = doc.select("li[data-lang-key='1'] a[href]")
-            .ifEmpty { doc.select("li[data-lang-key='2'] a[href]") }
+        // Neue Episode-Seiten: Hoster-Buttons mit data-play-url
+        val preferred = doc.select("button[data-play-url]")
+            .filter { it.attr("data-provider-name").contains("Ger", ignoreCase = true) }
+            .ifEmpty { doc.select("button[data-play-url]") }
         val linksToUse = if (preferred.isNotEmpty()) preferred else doc.select("a[href*=/redirect/], a[href*=/stream/]")
         var found = false
 
-        for (a in linksToUse) {
-            val href = fixUrlNull(a.attr("href")) ?: continue
+        for (el in linksToUse) {
+            val href = fixUrlNull(el.attr("data-play-url").ifBlank { el.attr("href") }) ?: continue
             if (href.contains("aniworld.to") && !href.contains("/redirect/") && !href.contains("/stream/")) continue
 
             runCatching {
