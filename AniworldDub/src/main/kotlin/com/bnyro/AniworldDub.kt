@@ -4,7 +4,6 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import org.jsoup.nodes.Document
@@ -23,9 +22,9 @@ class AniworldDub : MainAPI() {
     )
 
     override val mainPage = mainPageOf(
-        "ger" to "Alle Dub-Animes (A–Z)",
+        "ger_az" to "Alle Dub-Animes (A–Z)",
         "action" to "Action (Dub)",
-        "abenteuer" to "Abenteuer (Dub)",
+        "adventure" to "Abenteuer (Dub)",
         "comedy" to "Comedy (Dub)",
         "drama" to "Drama (Dub)",
         "fantasy" to "Fantasy (Dub)",
@@ -38,30 +37,20 @@ class AniworldDub : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val slug = when (request.data) {
-            "abenteuer" -> "abenteuer"
-            else -> request.data
+        val url = if (request.data == "ger_az") {
+            "$mainUrl/animes?lang=ger&page=$page"
+        } else {
+            "$mainUrl/genre/${request.data}?lang=ger&page=$page"
         }
-        val url = "$mainUrl/genre/$slug"
+
         val document = runCatching { app.get(url).document }.getOrNull()
+            ?: return newHomePageResponse(request.name, emptyList())
 
-        var items = document?.let { parseGenreCards(it) } ?: emptyList()
-
-        // Fallback auf englischen Genre-Slug, falls deutscher Slug leer bleibt
-        if (items.isEmpty() && slug == "abenteuer") {
-            val altDoc = runCatching { app.get("$mainUrl/genre/adventure").document }.getOrNull()
-            if (altDoc != null) items = parseGenreCards(altDoc)
-        }
-
-        // Letzter Fallback: Such-API, falls die Genre-Seite keine Karten liefert
-        if (items.isEmpty()) {
-            items = fetchBySearch(request.data)
-        }
-
+        val items = parseCatalogCards(document)
         return newHomePageResponse(request.name, items, hasNext = items.isNotEmpty())
     }
 
-    private fun parseGenreCards(document: Document): List<SearchResponse> {
+    private fun parseCatalogCards(document: Document): List<SearchResponse> {
         val selectors = listOf(
             "a.show-card",
             "div.coverListItem a",
@@ -76,8 +65,7 @@ class AniworldDub : MainAPI() {
             val elements = document.select(selector)
             for (el in elements) {
                 val result = el.toSearchResult() ?: continue
-                val key = result.url
-                if (seenUrls.add(key)) {
+                if (seenUrls.add(result.url)) {
                     results.add(result)
                 }
             }
@@ -108,13 +96,6 @@ class AniworldDub : MainAPI() {
         }
     }
 
-    private suspend fun fetchBySearch(term: String): List<SearchResponse> {
-        val response = runCatching {
-            app.get("$mainUrl/api/search/suggest", params = mapOf("term" to term)).text
-        }.getOrNull() ?: return emptyList()
-        return parseSuggestApi(response)
-    }
-
     private fun cleanUrl(raw: String): String? {
         val cleaned = raw.replace("\\/", "/").replace("\\", "").trim()
         if (cleaned.isBlank()) return null
@@ -131,14 +112,17 @@ class AniworldDub : MainAPI() {
             val obj = objMatch.value
             val nameMatch = Regex("""\"name\"\s*:\s*\"([^\"]+)\"""").find(obj)
             val urlMatch = Regex("""\"url\"\s*:\s*\"([^\"]+)\"""").find(obj)
+            val posterMatch = Regex("""\"(?:poster|image|cover)\"\s*:\s*\"([^\"]+)\"""").find(obj)
+
             val rawName = nameMatch?.groupValues?.get(1)?.trim() ?: return@forEach
             val rawUrl = urlMatch?.groupValues?.get(1) ?: return@forEach
             val url = cleanUrl(rawUrl) ?: return@forEach
             if (rawName.isBlank() || !seenUrls.add(url)) return@forEach
 
+            val poster = posterMatch?.groupValues?.get(1)?.let { cleanUrl(it) }
             val type = if (url.contains("/filme/")) TvType.AnimeMovie else TvType.Anime
             results.add(newAnimeSearchResponse(rawName, url, type) {
-                this.posterUrl = null
+                this.posterUrl = poster
             })
         }
         return results
@@ -149,15 +133,20 @@ class AniworldDub : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return emptyList()
+
         val doc = runCatching {
             app.get("$mainUrl/suche", params = mapOf("term" to cleaned, "tab" to "shows")).document
         }.getOrNull()
 
         if (doc != null) {
-            val fromHtml = parseGenreCards(doc)
+            val fromHtml = parseCatalogCards(doc)
             if (fromHtml.isNotEmpty()) return fromHtml
         }
-        return fetchBySearch(cleaned)
+
+        val response = runCatching {
+            app.get("$mainUrl/api/search/suggest", params = mapOf("term" to cleaned)).text
+        }.getOrNull() ?: return emptyList()
+        return parseSuggestApi(response)
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -259,6 +248,38 @@ class AniworldDub : MainAPI() {
         }
     }
 
+    private fun isGermanDubElement(el: Element): Boolean {
+        val langKey = el.attr("data-lang-key").trim()
+        if (langKey.isNotEmpty()) {
+            return langKey == "1"
+        }
+
+        val label = (
+            el.attr("data-language-label") + " " +
+            el.attr("data-language") + " " +
+            el.attr("data-lang") + " " +
+            el.text()
+            ).lowercase()
+
+        if (label.isBlank()) return false
+
+        // Untertitel, Englisch, Japanisch strikt ausschließen
+        val isSubOrOther = label.contains("sub") ||
+            label.contains("untertitel") ||
+            label.contains("english") ||
+            label.contains("eng ") ||
+            label.contains("jap")
+        if (isSubOrOther) return false
+
+        // Nur deutsche Synchronisation zulassen
+        return label.contains("ger dub") ||
+            label.contains("german dub") ||
+            label.contains("deutsch") ||
+            label.contains("synchron") ||
+            label == "ger" ||
+            label.startsWith("ger ")
+    }
+
     private suspend fun resolveStreamUrl(streamUrl: String): String {
         val response = runCatching { app.get(streamUrl) }.getOrNull() ?: return streamUrl
         val finalUrl = response.url
@@ -267,11 +288,11 @@ class AniworldDub : MainAPI() {
         }
 
         val html = response.text
-        // Prüfe auf typische Bridge-/Redirect-Strukturen (Iframe, JS-Weiterleitung)
         val patterns = listOf(
             Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-            Regex("""(?:window\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+            Regex("""(?:window\.)?location(?:\.href|\.replace)?\s*[=(]\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""window\.open\(["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+            Regex("""<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""data-(?:play-)?url=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         )
 
@@ -298,47 +319,37 @@ class AniworldDub : MainAPI() {
         val document = runCatching { app.get(fixedData).document }.getOrNull() ?: return false
 
         var found = false
+        val candidateUrls = mutableListOf<String>()
 
-        // 1. Neue Stream-Buttons (data-play-url)
+        // 1. Neue Stream-Buttons: strikt nur deutsche Synchronisation
         val playButtons = document.select("button[data-play-url]")
-        if (playButtons.isNotEmpty()) {
-            playButtons.amap { button ->
-                val language = button.attr("data-language-label")
-                if (language.isNotBlank() &&
-                    !language.contains("Deutsch", ignoreCase = true) &&
-                    !language.contains("Ger", ignoreCase = true)
-                ) {
-                    return@amap
-                }
+        val dubButtons = playButtons.filter { isGermanDubElement(it) }
+        for (button in dubButtons) {
+            val rawStreamUrl = button.attr("data-play-url")
+            val streamUrl = cleanUrl(rawStreamUrl) ?: continue
+            candidateUrls.add(streamUrl)
+        }
 
-                val rawStreamUrl = button.attr("data-play-url")
-                val streamUrl = cleanUrl(rawStreamUrl) ?: return@amap
-                val resolvedUrl = resolveStreamUrl(streamUrl)
-
-                runCatching {
-                    loadExtractor(resolvedUrl, fixedData, subtitleCallback) { link ->
-                        found = true
-                        callback(link)
-                    }
-                }
+        // 2. Fallback auf klassische Struktur: data-lang-key="1" (Ger Dub)
+        if (candidateUrls.isEmpty()) {
+            val oldDubLinks = document.select(
+                "li[data-lang-key='1'] a[href], a[data-lang-key='1'][href], " +
+                "li[data-lang-key='1'] button[data-play-url], button[data-lang-key='1'][data-play-url]"
+            )
+            for (el in oldDubLinks) {
+                val rawUrl = el.attr("data-play-url").ifBlank { el.attr("href") }
+                val href = cleanUrl(rawUrl) ?: continue
+                candidateUrls.add(href)
             }
         }
 
-        // 2. Fallback auf klassische Hoster-Links
-        if (!found) {
-            val linksToUse = document.select(
-                "li[data-lang-key='1'] a[href], a[href*=/redirect/], a[href*=/stream/], a[href*=/r?t=]"
-            )
-            for (el in linksToUse) {
-                val rawUrl = el.attr("data-play-url").ifBlank { el.attr("href") }
-                val href = cleanUrl(rawUrl) ?: continue
-                val resolvedUrl = resolveStreamUrl(href)
-
-                runCatching {
-                    loadExtractor(resolvedUrl, fixedData, subtitleCallback) { link ->
-                        found = true
-                        callback(link)
-                    }
+        // 3. Kein Fallback auf ungefilterte Links, damit niemals Untertitel abgespielt werden
+        for (streamUrl in candidateUrls.distinct()) {
+            val resolvedUrl = resolveStreamUrl(streamUrl)
+            runCatching {
+                loadExtractor(resolvedUrl, fixedData, subtitleCallback) { link ->
+                    found = true
+                    callback(link)
                 }
             }
         }
