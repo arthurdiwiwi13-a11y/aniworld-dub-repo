@@ -64,8 +64,6 @@ class AniworldDub : MainAPI() {
             val doc = runCatching { app.get(url).document }.getOrNull() ?: continue
             val list = parseSeriesList(doc)
             if (list.isNotEmpty()) {
-                // Falls die URL nicht auf /genre/ger basiert, nur Einträge behalten,
-                // die im Dub-Kontext vorkommen bzw. wenn von /genre/ger geladen.
                 return if (url.startsWith(dubBaseUrl)) list else list
             }
         }
@@ -128,7 +126,6 @@ class AniworldDub : MainAPI() {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return emptyList()
 
-        // Suche auf AniWorld (/search?q=...) mit Fallback auf /suche
         val searchDoc = runCatching {
             app.get("$mainUrl/search", params = mapOf("q" to cleaned)).document
         }.getOrNull()?.takeIf { parseSeriesList(it).isNotEmpty() }
@@ -138,13 +135,7 @@ class AniworldDub : MainAPI() {
 
         if (searchDoc == null) return emptyList()
 
-        var results = parseSeriesList(searchDoc)
-
-        // Zusätzlicher Wunsch-Filter: Wenn "dub" oder "sync" in der Suche steht,
-        // versuchen wir bevorzugt deutsche Synchronisation zu berücksichtigen.
-        // Da die Suchkarten selbst kein Sprach-Flag tragen, bleibt die Liste normal;
-        // die Dub-Kategorien auf der Startseite decken die reine Dub-Ansicht ab.
-        return results
+        return parseSeriesList(searchDoc)
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -182,7 +173,6 @@ class AniworldDub : MainAPI() {
                 }
             )
         } else {
-            // Staffeln finden
             val seasonLinks = doc.select("ul#stream > li > a, a[href*=/staffel-]")
                 .mapNotNull { fixUrlNull(it.attr("href")) }
                 .distinct()
@@ -219,7 +209,6 @@ class AniworldDub : MainAPI() {
                 }
             }
 
-            // Fallback: Falls Episoden direkt auf der Seite stehen
             if (episodes.isEmpty()) {
                 val directEps = doc.select("a[href*=/episode-]")
                     .mapNotNull { fixUrlNull(it.attr("href")) }
@@ -242,7 +231,8 @@ class AniworldDub : MainAPI() {
             this.year = year
             this.plot = description
             this.tags = genres
-            this.addEpisodes(episodes)
+            // KORREKTUR: DubStatus und Episodenliste übergeben
+            addEpisodes(DubStatus.Dubbed, episodes)
         }
     }
 
@@ -254,8 +244,6 @@ class AniworldDub : MainAPI() {
     ): Boolean {
         val doc = runCatching { app.get(data).document }.getOrNull() ?: return false
 
-        // Bevorzugt deutsche Synchronisation (data-lang-key="1") auf AniWorld/Serienstream,
-        // falls vorhanden; sonst alle verfügbaren Hoster.
         val dubElements = doc.select("li[data-lang-key='1'] a[href], li[data-lang-key='2'] a[href]")
         val preferred = doc.select("li[data-lang-key='1'] a[href]")
             .ifEmpty { doc.select("li[data-lang-key='2'] a[href]") }
