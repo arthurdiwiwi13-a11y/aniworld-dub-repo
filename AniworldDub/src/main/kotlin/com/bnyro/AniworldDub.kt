@@ -3,6 +3,8 @@ package com.bnyro
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import org.jsoup.nodes.Document
 
@@ -48,7 +50,6 @@ class AniworldDub : MainAPI() {
     }
 
     private fun parseApiResponse(json: String): List<SearchResponse> {
-        // Einfache Extraktion für die neue Genre-API (Felder können je nach Antwort variieren)
         val results = mutableListOf<SearchResponse>()
         val regex = Regex("""\"(?:url|link)\":\"([^\"]+)\".*?\"(?:name|title)\":\"([^\"]+)\"""")
         regex.findAll(json).forEach { match ->
@@ -58,7 +59,7 @@ class AniworldDub : MainAPI() {
 
             val type = if (url.contains("/filme/")) TvType.AnimeMovie else TvType.Anime
             results.add(newAnimeSearchResponse(title, url, type) {
-                this.posterUrl = null // Poster ggf. aus der API ergänzen
+                this.posterUrl = null
             })
         }
         return results
@@ -125,11 +126,16 @@ class AniworldDub : MainAPI() {
             .ifEmpty { doc.select("li[data-lang-key='2'] a[href]") }
         val linksToUse = if (preferred.isNotEmpty()) preferred else doc.select("a[href*=/redirect/], a[href*=/stream/]")
         var found = false
+
         for (a in linksToUse) {
             val href = fixUrlNull(a.attr("href")) ?: continue
             if (href.contains("aniworld.to") && !href.contains("/redirect/") && !href.contains("/stream/")) continue
+
             runCatching {
-                loadExtractor(href, data, subtitleCallback) { link -> found = true; callback(link) }
+                loadExtractor(href, data, subtitleCallback) { link ->
+                    found = true
+                    callback(link)
+                }
             }
         }
         return found
@@ -138,5 +144,7 @@ class AniworldDub : MainAPI() {
 
 @CloudstreamPlugin
 class AniworldDubPlugin : BasePlugin() {
-    override fun load() { registerMainAPI(AniworldDub()) }
+    override fun load() {
+        registerMainAPI(AniworldDub())
+    }
 }
